@@ -201,7 +201,7 @@ async function issueEdit(args: string[]): Promise<string> {
   if (points !== undefined) {
     const value = points === 'none' ? null : Number(points)
     if (value !== null && !Number.isFinite(value)) throw new AxiError(`--points must be a number or "none", got "${points}"`, 'VALIDATION_ERROR')
-    pointsField = await storyPointsField(key)
+    pointsField = await storyPointsField()
     await jiraRest('PUT', `/rest/api/3/issue/${encodeURIComponent(key)}`, { fields: { [pointsField]: value } })
   }
 
@@ -226,15 +226,14 @@ async function issueEdit(args: string[]): Promise<string> {
   ])
 }
 
-/** The story points field on the issue's edit screen; JIRA_AXI_POINTS_FIELD overrides it. */
-async function storyPointsField(key: string): Promise<string> {
+/** The story points field, found by name in the site's field list; JIRA_AXI_POINTS_FIELD overrides it. */
+async function storyPointsField(): Promise<string> {
   const override = process.env.JIRA_AXI_POINTS_FIELD
   if (override) return override
-  const meta = await jiraRest('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/editmeta`)
-  const fields = Object.entries<any>(meta.fields ?? {})
-  const match = fields.find(([, f]) => /^story points?$/i.test(f.name)) ?? fields.find(([, f]) => /story point/i.test(f.name))
+  const fields: Array<{ id: string; name: string }> = await jiraRest('GET', '/rest/api/3/field')
+  const match = fields.find(f => /^story points?$/i.test(f.name)) ?? fields.find(f => /story point/i.test(f.name))
   if (!match) {
-    throw new AxiError(`${key} has no editable story points field`, 'VALIDATION_ERROR', ['Set JIRA_AXI_POINTS_FIELD to the field ID, e.g. customfield_10016'])
+    throw new AxiError('This Jira site has no story points field', 'VALIDATION_ERROR', ['Set JIRA_AXI_POINTS_FIELD to the field ID, e.g. customfield_10016'])
   }
-  return match[0]
+  return match.id
 }
