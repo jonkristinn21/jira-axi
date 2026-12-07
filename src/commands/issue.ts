@@ -1,6 +1,7 @@
 import { encode } from '@toon-format/toon'
 import { AxiError } from 'axi-sdk-js'
 import { acliJson, assertBatchSuccess, unwrapValues } from '../acli.js'
+import { jiraRest } from '../rest.js'
 import { takeFlag, takeBoolFlag, getPositional } from '../args.js'
 import type { JiraContext } from '../context.js'
 import { stripProjectArgs } from '../context.js'
@@ -9,8 +10,8 @@ import { getSuggestions } from '../suggestions.js'
 
 export const ISSUE_HELP = `
 usage: jira-axi issue <subcommand> [flags]
-subcommands[5]:
-  list, view <KEY>, create, comment <KEY>, transition <KEY>
+subcommands[6]:
+  list, view <KEY>, create, comment <KEY>, transition <KEY>, edit <KEY>
 flags{list}:
   --project/-p <KEY>, --jql <query>, --assignee <user>, --status <status>, --limit <n> (default 20), --mine
 flags{view}:
@@ -21,6 +22,8 @@ flags{comment}:
   --body/-b <text> (required)
 flags{transition}:
   --status/-s <status> (required)
+flags{edit}:
+  --points <n|none>, --sprint <ID|none> (at least one; needs JIRA_API_TOKEN)
 examples:
   jira-axi issue list --project TEAM --status "In Progress"
   jira-axi issue list --mine
@@ -29,6 +32,7 @@ examples:
   jira-axi issue create --project TEAM --summary "Nested work" --type Story --parent TEAM-456
   jira-axi issue comment TEAM-123 --body "Looking into this"
   jira-axi issue transition TEAM-123 --status "Done"
+  jira-axi issue edit TEAM-123 --points 3 --sprint 42
 `.trim()
 
 const listSchema = [
@@ -51,6 +55,7 @@ export async function issueCommand(args: string[], ctx: JiraContext | undefined)
     case 'create': return issueCreate(subArgs, ctx)
     case 'comment': return issueComment(subArgs)
     case 'transition': return issueTransition(subArgs)
+    case 'edit': return issueEdit(subArgs)
     default:
       return ISSUE_HELP
   }
@@ -181,4 +186,55 @@ async function issueTransition(args: string[]): Promise<string> {
     encode({ transitioned: { key, status } }),
     renderHelp([`Run \`jira-axi issue view ${key}\` to confirm the new status`]),
   ])
+}
+
+async function issueEdit(args: string[]): Promise<string> {
+  const key = getPositional(args, 0)
+  if (!key) throw new AxiError('Missing issue key. Usage: jira-axi issue edit <KEY> --points <n> --sprint <ID>', 'VALIDATION_ERROR')
+  const points = takeFlag(args, '--points')
+  const sprint = takeFlag(args, '--sprint')
+  if (points === undefined && sprint === undefined) {
+    throw new AxiError('Pass --points and/or --sprint', 'VALIDATION_ERROR', ['Run `jira-axi sprint list --board <ID>` to find sprint IDs'])
+  }
+
+  let pointsField: string | undefined
+  if (points !== undefined) {
+    const value = points === 'none' ? null : Number(points)
+    if (value !== null && !Number.isFinite(value)) throw new AxiError(`--points must be a number or "none", got "${points}"`, 'VALIDATION_ERROR')
+    pointsField = await storyPointsField(key)
+    await jiraRest('PUT', `/rest/api/3/issue/${encodeURIComponent(key)}`, { fields: { [pointsField]: value } })
+  }
+
+  if (sprint !== undefined) {
+    if (sprint === 'none') {
+      await jiraRest('POST', '/rest/agile/1.0/backlog/issue', { issues: [key] })
+    } else {
+      if (!/^\d+$/.test(sprint)) throw new AxiError(`--sprint takes a sprint ID or "none", got "${sprint}"`, 'VALIDATION_ERROR', ['Run `jira-axi sprint list --board <ID>` to find sprint IDs'])
+      await jiraRest('POST', `/rest/agile/1.0/sprint/${sprint}/issue`, { issues: [key] })
+    }
+  }
+
+  const fields = ['sprint', ...(pointsField ? [pointsField] : [])].join(',')
+  const after = await jiraRest('GET', `/rest/agile/1.0/issue/${encodeURIComponent(key)}?fields=${fields}`)
+  const edited: Record<string, any> = { key }
+  if (pointsField) edited['points'] = after.fields?.[pointsField] ?? 'none'
+  if (sprint !== undefined) edited['sprint'] = after.fields?.sprint ? `${after.fields.sprint.name} (${after.fields.sprint.id})` : 'backlog'
+
+  return renderOutput([
+    encode({ edited }),
+    renderHelp([`Run \`jira-axi issue view ${key}\` to see the issue`]),
+  ])
+}
+
+/** The story points field on the issue's edit screen; JIRA_AXI_POINTS_FIELD overrides it. */
+async function storyPointsField(key: string): Promise<string> {
+  const override = process.env.JIRA_AXI_POINTS_FIELD
+  if (override) return override
+  const meta = await jiraRest('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/editmeta`)
+  const fields = Object.entries<any>(meta.fields ?? {})
+  const match = fields.find(([, f]) => /^story points?$/i.test(f.name)) ?? fields.find(([, f]) => /story point/i.test(f.name))
+  if (!match) {
+    throw new AxiError(`${key} has no editable story points field`, 'VALIDATION_ERROR', ['Set JIRA_AXI_POINTS_FIELD to the field ID, e.g. customfield_10016'])
+  }
+  return match[0]
 }

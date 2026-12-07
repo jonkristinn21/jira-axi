@@ -39,6 +39,7 @@ jira-axi issue create --project TEAM --summary "Fix login bug" --type Bug
 jira-axi issue create --project TEAM --summary "Nested work" --type Story --parent TEAM-456
 jira-axi issue comment TEAM-123 --body "Investigated, root cause is X"
 jira-axi issue transition TEAM-123 --status "In Progress"
+jira-axi issue edit TEAM-123 --points 3 --sprint 10   # needs JIRA_API_TOKEN, see below
 
 # Sprints
 jira-axi sprint list --board 42
@@ -71,6 +72,8 @@ help[2]:
 |---|---|
 | Flag | `jira-axi issue list --project TEAM` |
 | Env var | `export JIRA_AXI_PROJECT=TEAM` |
+
+`issue edit` sets story points and the sprint through the Jira REST API, because `acli` can't. It needs an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) in `JIRA_API_TOKEN`, either the token itself or a 1Password reference such as `op://Private/Jira API token/credential`. The site and email default to the account `acli` is signed in with; `JIRA_AXI_SITE` and `JIRA_AXI_EMAIL` override them. The story points field is found by name on the issue's edit screen; `JIRA_AXI_POINTS_FIELD` overrides it.
 
 ## Agent integration
 
